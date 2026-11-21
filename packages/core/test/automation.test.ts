@@ -74,6 +74,7 @@ const execution = Layer.succeed(
     isActive: () => Effect.succeed(false),
     resume: () => Effect.void,
     interrupt: () => Effect.succeed(false),
+    wakeIfIdle: () => Effect.succeed(false),
     wake: (sessionID) =>
       Effect.suspend(() => {
         rings.push(sessionID)
@@ -90,6 +91,7 @@ const execution = Layer.succeed(
         return effect
       }),
     awaitIdle: () => Effect.void,
+    serialized: (_sessionID, effect) => effect,
   }),
 )
 const enabledEntries = [
