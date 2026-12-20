@@ -299,7 +299,7 @@ fn choose_icon<H: SettingsHost + PopupHost + 'static>(s: &mut H, server: ServerK
         if picked == "default" {
             set_icon(s, server.clone(), &id, &color, None);
         } else if picked == "custom" {
-            pick_custom_icon::<H>(server.clone(), &id, &color, tx);
+            pick_custom_icon::<H>(server.clone(), &id, color.clone(), tx);
         } else if let Some((_, glyph, _)) = symbols().into_iter().find(|(key, _, _)| *key == picked) {
             set_icon(s, server.clone(), &id, &color, Some(symbol_url(glyph, &color)));
         }
