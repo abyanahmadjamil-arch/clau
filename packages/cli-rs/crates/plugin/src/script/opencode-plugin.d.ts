@@ -831,7 +831,6 @@ declare module "opencode:plugin" {
   export type Session = {
     info: SessionInfo
     status: SessionStatus
-    creating?: boolean
   }
 
   export type SessionStatus = "idle" | "running"
