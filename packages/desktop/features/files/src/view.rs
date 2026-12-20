@@ -300,6 +300,7 @@ fn render_tree_row(
         glyph,
         active,
         chrome::PIERRE,
+        false,
     )
     .position_in_set(pos, size);
     let r = attach_pick(r, Rc::clone(&id), is_dir);
