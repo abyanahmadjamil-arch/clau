@@ -58,7 +58,7 @@ pub(crate) fn new_session(s: &mut App, server: &ServerKey, place: &Place, tx: &m
     }
 }
 
-/// The header's + button, `size` square: a new session in `place` on `server`.
+/// The header's new session button, `size` square: starts one in `place` on `server`.
 pub(crate) fn new_button(p: &Pal, size: f32, server: ServerKey, place: Place) -> El {
     row()
         .key("new")
@@ -72,7 +72,7 @@ pub(crate) fn new_button(p: &Pal, size: f32, server: ServerKey, place: Place) ->
         .hover(p.hover)
         .press(p.pressed)
         .on_press(move |s: &mut App, tx: &mut Tx| new_session(s, &server, &place, tx))
-        .child(icon(&ic::PLUS, 14.0).color(p.icon_muted))
+        .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
 }
 
 /// Reveal only reaches this computer's folders: a project on the app's own server.
