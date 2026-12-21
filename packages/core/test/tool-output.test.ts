@@ -263,6 +263,73 @@ describe("ToolOutput", () => {
     ),
   )
 
+  it.live("keepEnds without maxLines cuts on byte boundaries without enforcing a line limit", () =>
+    Effect.sync(() => {
+      const lines = Array.from({ length: 5_000 }, (_, index) => `l${String(index + 1).padStart(4, "0")}`)
+      const full = Buffer.from(lines.join("\n") + "\n", "utf-8")
+      const maxBytes = 12_000
+      const tailFrom = Math.max(0, full.length - Math.floor(maxBytes / 2) - 3)
+      const ends = ToolOutput.keepEnds(
+        full.subarray(0, Math.ceil(maxBytes / 2) + 3),
+        full.subarray(tailFrom),
+        tailFrom,
+        full.length,
+        maxBytes,
+      )
+      expect(ends.endCutsLine).toBe(false)
+      expect(ends.start.length).toBeLessThanOrEqual(Math.ceil(maxBytes / 2))
+      expect(ends.end.length).toBeLessThanOrEqual(Math.floor(maxBytes / 2))
+      expect(ends.start.at(-1)).toBe(10)
+      expect(ends.start.toString("utf-8")).toStartWith("l0001\nl0002\n")
+      expect(ends.end.toString("utf-8")).toEndWith("l4999\nl5000\n")
+      // 1,000 lines * 6 bytes = 6,000 bytes on each side (> 2,000 lines total kept when maxLines is omitted).
+      expect(ToolOutput.newlinesIn(ends.start)).toBe(1_000)
+      expect(ToolOutput.newlinesIn(ends.end)).toBe(1_000)
+      expect(ToolOutput.cutNote(ends, lines.length, "full output saved to /tmp/out")).toBe(
+        `[lines 1001-4000 of 5000 cut (${ToolOutput.formatSize(ends.cut)}); full output saved to /tmp/out]`,
+      )
+
+      // Multi-byte UTF-8 single long line cuts cleanly on character boundaries.
+      const emoji = Buffer.from("😀".repeat(400), "utf-8")
+      const emojiTailFrom = Math.max(0, emoji.length - 50 - 3)
+      const emojiEnds = ToolOutput.keepEnds(
+        emoji.subarray(0, 50 + 3),
+        emoji.subarray(emojiTailFrom),
+        emojiTailFrom,
+        emoji.length,
+        100,
+      )
+      expect(emojiEnds.endCutsLine).toBe(true)
+      expect(emojiEnds.start.toString("utf-8")).toBe("😀".repeat(12))
+      expect(emojiEnds.end.toString("utf-8")).toBe("😀".repeat(12))
+      expect(emojiEnds.start.toString("utf-8").isWellFormed()).toBe(true)
+      expect(emojiEnds.end.toString("utf-8").isWellFormed()).toBe(true)
+
+      // CRLF boundary includes \r\n when room remains before tailStart, and backs up before \r otherwise.
+      const crlf = Buffer.from(`${"a".repeat(9)}\r\n${"b".repeat(100)}`, "utf-8")
+      const crlfTailFrom = Math.max(0, crlf.length - 10 - 3)
+      const crlfEnds = ToolOutput.keepEnds(
+        crlf.subarray(0, 10 + 3),
+        crlf.subarray(crlfTailFrom),
+        crlfTailFrom,
+        crlf.length,
+        20,
+      )
+      expect(crlfEnds.start.toString("utf-8")).toBe(`${"a".repeat(9)}\r\n`)
+
+      const tightCrlf = Buffer.from(`${"a".repeat(9)}\r\n${"b".repeat(10)}`, "utf-8")
+      const tightTailFrom = Math.max(0, tightCrlf.length - 10 - 3)
+      const tightEnds = ToolOutput.keepEnds(
+        tightCrlf.subarray(0, 10 + 3),
+        tightCrlf.subarray(tightTailFrom),
+        tightTailFrom,
+        tightCrlf.length,
+        20,
+      )
+      expect(tightEnds.start.toString("utf-8")).toBe("a".repeat(9))
+    }),
+  )
+
   it.effect("only keeps the hourly cleanup timer armed while retained files exist", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

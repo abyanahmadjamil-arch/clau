@@ -1067,7 +1067,7 @@ describe("ShellTool", () => {
                 tool.options = { ...tool.options, codemode: true }
               }),
             )
-            const command = `${overflowCommand(ToolOutput.MAX_BYTES + 1024)}${isWindows ? "; exit 3" : " && exit 3"}`
+            const command = `${overflowCommand(ToolOutput.MAX_BYTES + 2048)}${isWindows ? "; exit 3" : " && exit 3"}`
             const result = yield* executeTool(registry, {
               sessionID,
               ...toolIdentity,
@@ -1077,7 +1077,7 @@ describe("ShellTool", () => {
                 name: "execute",
                 input: { code: `return await tools.shell(${JSON.stringify({ command })})` },
               },
-            })
+            }).pipe(Effect.provideService(ShellTool.CodeModeMaxBytes, ToolOutput.MAX_BYTES + 512))
             expect(result.status).toBe("completed")
             const toolOutput = yield* ToolOutput.Service
             const truncated = yield* toolOutput.truncate({ content: result.content!, metadata: result.metadata })
@@ -1098,55 +1098,238 @@ describe("ShellTool", () => {
   codeModeIt.live("reports truncated on Code Mode shell results for short and cut outputs", () =>
     withTempDir((tmp) => {
       reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const shortOk = yield* runScript(registry, "call-cm-short-ok", {
+            code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
+          })
+          expect(shortOk.status).toBe("completed")
+          expect(JSON.parse(shortOk.output.output)).toEqual({
+            exitCode: 0,
+            truncated: false,
+            wallTimeSeconds: expect.any(Number),
+            output: "hello",
+          })
+
+          const shortFail = yield* runScript(registry, "call-cm-short-fail", {
+            code: `return await tools.shell(${JSON.stringify({ command: bodyExitCommand })})`,
+          })
+          expect(shortFail.status).toBe("completed")
+          expect(JSON.parse(shortFail.output.output)).toEqual({
+            exitCode: 7,
+            truncated: false,
+            wallTimeSeconds: expect.any(Number),
+            output: "body",
+          })
+
+          const cut = yield* runScript(registry, "call-cm-truncated", {
+            code: `return await tools.shell(${JSON.stringify({ command: lineOverflowCommand })})`,
+          })
+          expect(cut.status).toBe("completed")
+          const parsed = JSON.parse(cut.output.output)
+          expect(parsed).toEqual({
+            exitCode: 0,
+            truncated: true,
+            fullOutputPath: expect.any(String),
+            wallTimeSeconds: expect.any(Number),
+            output: expect.stringContaining(`full output saved to ${parsed.fullOutputPath}]`),
+          })
+          const full = yield* Effect.promise(() => Bun.file(parsed.fullOutputPath).text())
+          expect(full.replace(/\r\n/g, "\n").trimEnd()).toBe("one\ntwo\nthree")
+        }).pipe(Effect.provideService(ShellTool.CodeModeMaxBytes, 8)),
+      )
+    }),
+  )
+
+  codeModeIt.live(
+    "returns large multi-thousand-line output untruncated to foreground Code Mode scripts while capping direct shell and execute output",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return Effect.gen(function* () {
+          yield* Effect.promise(() =>
+            Bun.write(
+              path.join(tmp.path, "opencode.json"),
+              JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
+            ),
+          )
+          const lines = Array.from(
+            { length: ToolOutput.MAX_LINES + 500 },
+            (_, index) => `line-${String(index + 1).padStart(4, "0")}-${"x".repeat(20)}`,
+          )
+          const payload = lines.join("\n") + "\n"
+          expect(Buffer.byteLength(payload, "utf-8")).toBeGreaterThan(ToolOutput.MAX_BYTES)
+          const file = path.join(tmp.path, "large.txt")
+          yield* Effect.promise(() => Bun.write(file, payload))
+          const command = catCommand(file)
+
+          return yield* withSession(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              // Inside a foreground Code Mode script, >50 KiB and >2,000 lines arrives untruncated even when
+              // model-facing tool_output limits are smaller.
+              const inspected = yield* runScript(registry, "call-cm-large-untruncated", {
+                code: `const r = await tools.shell(${JSON.stringify({ command })}); const out = r.output.replace(/\\r\\n/g, "\\n"); const ls = out.trimEnd().split("\\n"); return { exitCode: r.exitCode, truncated: r.truncated, fullOutputPath: r.fullOutputPath, bytes: out.length, lines: ls.length, first: ls[0], last: ls.at(-1) }`,
+              })
+              expect(inspected.status).toBe("completed")
+              expect(JSON.parse(inspected.output.output)).toEqual({
+                exitCode: 0,
+                truncated: false,
+                bytes: payload.length,
+                lines: lines.length,
+                first: lines[0],
+                last: lines.at(-1),
+              })
+
+              // Returning the raw shell result from execute still gets capped by execute's own ToolOutput.truncate.
+              const raw = yield* runScript(registry, "call-cm-large-raw", {
+                code: `return await tools.shell(${JSON.stringify({ command })})`,
+              })
+              expect(raw.status).toBe("completed")
+              expect(JSON.parse(raw.output.output).truncated).toBe(false)
+              const toolOutput = yield* ToolOutput.Service
+              const capped = yield* toolOutput.truncate({ content: raw.content!, metadata: raw.metadata })
+              expect(capped.metadata?.truncated).toBe(true)
+
+              // Direct shell calls still respect the default/configured ToolOutput cap.
+              const direct = yield* executeTool(registry, call({ command }, "call-direct-large"))
+              expect(direct.status).toBe("completed")
+              expect(direct.metadata).toMatchObject({ exit: 0, truncated: true })
+            }),
+          )
+        })
+      }),
+  )
+
+  codeModeIt.live("truncates foreground Code Mode shell output 50/50 past CodeModeMaxBytes with fullOutputPath", () =>
+    withTempDir((tmp) => {
+      reset()
       return Effect.gen(function* () {
-        yield* Effect.promise(() =>
-          Bun.write(
-            path.join(tmp.path, "opencode.json"),
-            JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 1_000 } }),
-          ),
+        const lines = Array.from(
+          { length: 100 },
+          (_, index) => `line-${String(index + 1).padStart(3, "0")}-${"y".repeat(40)}`,
         )
+        const payload = lines.join("\n") + "\n"
+        const file = path.join(tmp.path, "over-cap.txt")
+        yield* Effect.promise(() => Bun.write(file, payload))
+        const command = catCommand(file)
+
         return yield* withSession(tmp.path, (registry) =>
           Effect.gen(function* () {
-            const shortOk = yield* runScript(registry, "call-cm-short-ok", {
-              code: `return await tools.shell(${JSON.stringify({ command: helloCommand })})`,
-            })
-            expect(shortOk.status).toBe("completed")
-            expect(JSON.parse(shortOk.output.output)).toEqual({
-              exitCode: 0,
-              truncated: false,
-              wallTimeSeconds: expect.any(Number),
-              output: "hello",
-            })
-
-            const shortFail = yield* runScript(registry, "call-cm-short-fail", {
-              code: `return await tools.shell(${JSON.stringify({ command: bodyExitCommand })})`,
-            })
-            expect(shortFail.status).toBe("completed")
-            expect(JSON.parse(shortFail.output.output)).toEqual({
-              exitCode: 7,
-              truncated: false,
-              wallTimeSeconds: expect.any(Number),
-              output: "body",
-            })
-
-            const cut = yield* runScript(registry, "call-cm-truncated", {
-              code: `return await tools.shell(${JSON.stringify({ command: lineOverflowCommand })})`,
-            })
-            expect(cut.status).toBe("completed")
-            const parsed = JSON.parse(cut.output.output)
-            expect(parsed).toEqual({
-              exitCode: 0,
-              truncated: true,
-              fullOutputPath: expect.any(String),
-              wallTimeSeconds: expect.any(Number),
-              output: expect.stringContaining(`full output saved to ${parsed.fullOutputPath}]`),
-            })
+            const res = yield* runScript(registry, "call-cm-over-cap", {
+              code: `return await tools.shell(${JSON.stringify({ command })})`,
+            }).pipe(Effect.provideService(ShellTool.CodeModeMaxBytes, 2_000))
+            expect(res.status).toBe("completed")
+            const parsed = JSON.parse(res.output.output)
+            expect(parsed.exitCode).toBe(0)
+            expect(parsed.truncated).toBe(true)
+            expect(parsed.fullOutputPath).toEqual(expect.any(String))
+            const normalized = parsed.output.replace(/\r\n/g, "\n")
+            expect(normalized).toStartWith(`${lines[0]}\n${lines[1]}`)
+            expect(normalized).toEndWith(`${lines[98]}\n${lines[99]}`)
+            expect(normalized).toContain(`of 100 cut (`)
+            expect(normalized).toContain(`full output saved to ${parsed.fullOutputPath}]`)
             const full = yield* Effect.promise(() => Bun.file(parsed.fullOutputPath).text())
-            expect(full.replace(/\r\n/g, "\n").trimEnd()).toBe("one\ntwo\nthree")
+            expect(full.replace(/\r\n/g, "\n")).toBe(payload)
           }),
         )
       })
     }),
+  )
+
+  codeModeIt.live("lets an explicit larger tool_output.max_bytes raise the foreground Code Mode shell cap", () =>
+    withTempDir((tmp) => {
+      reset()
+      return Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(tmp.path, "opencode.json"),
+            JSON.stringify({ tool_output: { max_lines: 2, max_bytes: 2_000 } }),
+          ),
+        )
+        const payload =
+          Array.from({ length: 50 }, (_, index) => `line-${String(index + 1).padStart(2, "0")}-xxxxxxxxxx`).join("\n") +
+          "\n"
+        const file = path.join(tmp.path, "larger-config.txt")
+        yield* Effect.promise(() => Bun.write(file, payload))
+        const command = catCommand(file)
+
+        return yield* withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const res = yield* runScript(registry, "call-cm-larger-config", {
+              code: `return await tools.shell(${JSON.stringify({ command })})`,
+            }).pipe(Effect.provideService(ShellTool.CodeModeMaxBytes, 500))
+            expect(res.status).toBe("completed")
+            const parsed = JSON.parse(res.output.output)
+            expect(parsed.exitCode).toBe(0)
+            expect(parsed.truncated).toBe(false)
+            expect(parsed.output.replace(/\r\n/g, "\n")).toBe(payload)
+          }),
+        )
+      })
+    }),
+  )
+
+  codeModeIt.live(
+    "keeps default ToolOutput cap on direct shell, avoids retaining foreground Code Mode shell output on Job, and applies CodeModeMaxBytes on reconnect",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return Effect.gen(function* () {
+          const lines = Array.from(
+            { length: ToolOutput.MAX_LINES + 100 },
+            (_, index) => `line-${String(index + 1).padStart(4, "0")}-${"w".repeat(20)}`,
+          )
+          const payload = lines.join("\n") + "\n"
+          expect(Buffer.byteLength(payload, "utf-8")).toBeGreaterThan(ToolOutput.MAX_BYTES)
+          const file = path.join(tmp.path, "default-vs-cm.txt")
+          yield* Effect.promise(() => Bun.write(file, payload))
+          const command = catCommand(file)
+
+          return yield* withSession(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              // Direct shell still truncates at the default 50 KiB / 2,000-line cap when no opencode.json overrides it.
+              const direct = yield* executeTool(registry, call({ command }, "call-direct-default-cap"))
+              expect(direct.status).toBe("completed")
+              expect(direct.metadata).toMatchObject({ exit: 0, truncated: true })
+
+              // Foreground Code Mode durable start/wait does not retain the shell output string on Job.Service.
+              const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+              const phases = durablePhases(info.execute)!
+              const cmContext: Context = {
+                sessionID,
+                ...toolIdentity,
+                id: CallID.make("call-cm-job-output"),
+                progress: () => Effect.void,
+                tool: noToolCalls,
+                codemode: true,
+              }
+              const parent = Effect.provideService(CodeModeTool.Parent, CallID.make("call-parent-execute"))
+              const data = yield* phases.start({ command }, cmContext).pipe(parent)
+              const shellID = String((data as { shellID: string }).shellID)
+              const settled = yield* phases.wait(data, cmContext).pipe(parent)
+              expect(settled.output).toMatchObject({ exitCode: 0, truncated: false })
+              expect((settled.output as { output: string }).output.replace(/\r\n/g, "\n")).toBe(payload)
+              const jobs = yield* Job.Service
+              const job = yield* jobs.get(shellID)
+              expect(job?.output ?? "").toBe("")
+
+              // Reconnect (simulating wait after restart with no in-process running entry) still applies the Code Mode cap.
+              const data2 = yield* phases
+                .start({ command }, { ...cmContext, id: CallID.make("call-cm-reconnect-cap") })
+                .pipe(parent)
+              const shellID2 = String((data2 as { shellID: string }).shellID)
+              const shell = yield* Shell.Service
+              yield* shell.wait(ID.make(shellID2))
+              // First wait consumes the in-process entry; second wait on a retained shell hits reconnect.
+              const first = yield* phases.wait(data2, cmContext).pipe(parent)
+              expect(first.output).toMatchObject({ exitCode: 0, truncated: false })
+              const reconnected = yield* phases.wait(data2, cmContext).pipe(parent)
+              expect(reconnected.output).toMatchObject({ exitCode: 0, truncated: false })
+              expect((reconnected.output as { output: string }).output.replace(/\r\n/g, "\n")).toBe(payload)
+            }),
+          )
+        })
+      }),
   )
 
   codeModeIt.live("gives Code Mode shells a timeout that stops the command and no background parameter", () =>
@@ -4086,38 +4269,91 @@ describe("ShellTool persistent shells", () => {
     { timeout: 15_000 },
   )
 
-  subagentJoinCodeModeIt.live("returns a persistent Code Mode handle when timeout is omitted under codemode_shell_timeout", () =>
-    withTempDir((tmp) => {
-      reset()
-      return withSession(tmp.path, (registry) =>
-        Effect.gen(function* () {
-          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
-          const context: Context = {
-            sessionID,
-            ...toolIdentity,
-            id: CallID.make("call-persistent-codemode-omitted"),
-            progress: () => Effect.void,
-            tool: noToolCalls,
-            codemode: true,
-          }
-          const phases = durablePhases(info.execute)!
-          const data = yield* phases.start({ command: idleCommand, persistent: true }, context)
-          expect(data).toMatchObject({ timeout: 0, background: true, persistent: true })
-          const shellID = String((data as { shellID: string }).shellID)
-          const settled = yield* phases.wait(data, context)
-          expect(settled.output).toMatchObject({
-            shellID,
-            pid: expect.any(Number),
-            fullOutputPath: expect.any(String),
-          })
-          const shell = yield* Shell.Service
-          const jobs = yield* Job.Service
-          expect((yield* shell.get(ID.make(shellID))).status).toBe("running")
-          yield* jobs.cancel(shellID, { quiet: true })
-          yield* shell.stop(ID.make(shellID), "killed").pipe(Effect.ignore)
-        }),
-      )
-    }),
+  subagentJoinCodeModeIt.live(
+    "keeps a Code Mode persistent shell completion notification capped at ToolOutput limits",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return Effect.gen(function* () {
+          const lines = Array.from(
+            { length: ToolOutput.MAX_LINES + 500 },
+            (_, index) => `line-${String(index + 1).padStart(4, "0")}-${"z".repeat(20)}`,
+          )
+          const payload = lines.join("\n") + "\n"
+          expect(Buffer.byteLength(payload, "utf-8")).toBeGreaterThan(ToolOutput.MAX_BYTES)
+          const file = path.join(tmp.path, "persistent-large.txt")
+          yield* Effect.promise(() => Bun.write(file, payload))
+          const command = catCommand(file)
+
+          return yield* withSession(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              const bus = yield* Bus.Service
+              const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+                Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+                Stream.runHead,
+                Effect.forkScoped({ startImmediately: true }),
+              )
+              const result = yield* runScript(registry, "call-persistent-codemode-cap", {
+                code: `return await tools.shell(${JSON.stringify({ command, persistent: true })})`,
+              })
+              expect(result.status).toBe("completed")
+              const parsed = JSON.parse(result.output.output)
+              expect(parsed.shellID).toMatch(/^sh_/)
+
+              const event = (yield* Fiber.join(admitted)).valueOrUndefined
+              const payloadItem = event?.data.item.payload as
+                | { readonly text?: string; readonly metadata?: Record<string, unknown> }
+                | undefined
+              expect(payloadItem?.metadata).toMatchObject({
+                source: "shell",
+                shellID: parsed.shellID,
+                state: "completed",
+                exit: 0,
+                truncated: true,
+              })
+              expect(payloadItem?.text).toContain(`<background-result kind="shell" id="${parsed.shellID}"`)
+              expect(payloadItem?.text).toContain(`full output saved to ${parsed.fullOutputPath}]`)
+              expect(Buffer.byteLength(payloadItem?.text ?? "", "utf-8")).toBeLessThan(payload.length)
+            }),
+          )
+        })
+      }),
+  )
+
+  subagentJoinCodeModeIt.live(
+    "returns a persistent Code Mode handle when timeout is omitted under codemode_shell_timeout",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+            const context: Context = {
+              sessionID,
+              ...toolIdentity,
+              id: CallID.make("call-persistent-codemode-omitted"),
+              progress: () => Effect.void,
+              tool: noToolCalls,
+              codemode: true,
+            }
+            const phases = durablePhases(info.execute)!
+            const data = yield* phases.start({ command: idleCommand, persistent: true }, context)
+            expect(data).toMatchObject({ timeout: 0, background: true, persistent: true })
+            const shellID = String((data as { shellID: string }).shellID)
+            const settled = yield* phases.wait(data, context)
+            expect(settled.output).toMatchObject({
+              shellID,
+              pid: expect.any(Number),
+              fullOutputPath: expect.any(String),
+            })
+            const shell = yield* Shell.Service
+            const jobs = yield* Job.Service
+            expect((yield* shell.get(ID.make(shellID))).status).toBe("running")
+            yield* jobs.cancel(shellID, { quiet: true })
+            yield* shell.stop(ID.make(shellID), "killed").pipe(Effect.ignore)
+          }),
+        )
+      }),
   )
 
   subagentJoinCodeModeNoTimeoutIt.live(
@@ -4142,7 +4378,11 @@ describe("ShellTool persistent shells", () => {
             expect(persistent.status).toBe("completed")
             const parsed = JSON.parse(persistent.output.output)
             expect(parsed.shellID).toMatch(/^sh_/)
-            expect(parsed).toMatchObject({ pid: expect.any(Number), fullOutputPath: expect.any(String), truncated: false })
+            expect(parsed).toMatchObject({
+              pid: expect.any(Number),
+              fullOutputPath: expect.any(String),
+              truncated: false,
+            })
             const shellID = String(parsed.shellID)
             const jobs = yield* Job.Service
             const shell = yield* Shell.Service
@@ -4200,12 +4440,7 @@ describe("ShellTool persistent shells", () => {
     { timeout: 15_000 },
   )
 
-  const executePersistentShell = (
-    registry: Interface,
-    sessionID: Session.ID,
-    callID: string,
-    command = helloCommand,
-  ) =>
+  const executePersistentShell = (registry: Interface, sessionID: Session.ID, callID: string, command = helloCommand) =>
     executeTool(registry, {
       ...call({ command, persistent: true }, callID),
       sessionID,
@@ -4282,9 +4517,7 @@ describe("ShellTool persistent shells", () => {
             expect(notice?.payload.metadata).not.toHaveProperty("persistent")
           }
           expect(
-            (yield* jobs.pendingBackground).filter(
-              (item) => item.id === idleShellID || item.id === settlingShellID,
-            ),
+            (yield* jobs.pendingBackground).filter((item) => item.id === idleShellID || item.id === settlingShellID),
           ).toEqual([])
 
           if (subagent.notificationID) yield* jobs.completeBackground(subagent.notificationID)

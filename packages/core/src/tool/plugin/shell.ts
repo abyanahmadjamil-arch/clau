@@ -1,14 +1,14 @@
 export * as ShellTool from "./shell.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
-import type { Context } from "@opencode/plugin/effect/plugin"
+import type { Context as PluginContext } from "@opencode/plugin/effect/plugin"
 import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
 import { ID } from "@opencode/schema/shell"
 import type { Shell as ShellSchema } from "@opencode/schema/shell"
 import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { Tool } from "@opencode/schema/tool"
 import path from "path"
-import { Clock, Deferred, Effect, Exit, Fiber, Option, PlatformError, Schema, Stream, Struct } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Fiber, Option, PlatformError, Schema, Stream, Struct } from "effect"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -38,6 +38,13 @@ const MAX_TIMEOUT_MS = 10 * 60 * 1_000
 // A Code Mode command's timeout stops it: there it never moves to the background.
 export const CODEMODE_TIMEOUT_MS = 10 * 60 * 1_000
 export const CODEMODE_MAX_TIMEOUT_MS = 2 * 60 * 60 * 1_000
+// Foreground Code Mode calls return into a script that filters output before returning to the model, so they use a
+// larger byte-only cap than direct model-facing results.
+export const CODEMODE_MAX_BYTES = 4 * 1024 * 1024 // 4 MiB
+
+export const CodeModeMaxBytes = Context.Reference<number>("@opencode/ShellTool/CodeModeMaxBytes", {
+  defaultValue: () => CODEMODE_MAX_BYTES,
+})
 // How long a call the user interrupted waits for its stopped command to exit before settling with the output so far.
 const INTERRUPT_WAIT = "500 millis"
 
@@ -298,9 +305,20 @@ const notify = Effect.fnUntraced(function* (
   yield* input.release
 })
 
+// Only foreground calls nested inside an execute script return to user code rather than directly to the model.
+// Top-level fallback calls when full_codemode is enabled set context.codemode without CodeModeTool.Parent.
+const resultLimits = Effect.fnUntraced(function* (codeMode: boolean, background: boolean) {
+  if (!codeMode || background || (yield* CodeModeTool.Parent) === undefined) return undefined
+  return { maxBytes: yield* CodeModeMaxBytes, maxLines: null } satisfies Shell.ResultOptions
+})
+
 // Waits for the command to end and reads what it printed.
-const finished = Effect.fnUntraced(function* (shell: Shell.Interface, info: ShellSchema.Info) {
-  const result = yield* shell.result(info)
+const finished = Effect.fnUntraced(function* (
+  shell: Shell.Interface,
+  info: ShellSchema.Info,
+  options?: Shell.ResultOptions,
+) {
+  const result = yield* shell.result(info, options)
   if (!result.capture) return yield* new Shell.NotFoundError({ id: info.id })
   const completed = result.info.time.completed ?? (yield* Clock.currentTimeMillis)
   return {
@@ -321,6 +339,8 @@ const startJob = Effect.fnUntraced(function* (
     readonly background?: boolean
     readonly notificationID?: SessionMessage.ID
     readonly timeout?: () => number
+    readonly result?: Shell.ResultOptions
+    readonly retainOutput?: boolean
   },
 ) {
   const info = input.info
@@ -348,11 +368,12 @@ const startJob = Effect.fnUntraced(function* (
     },
     ...(input.notificationID ? { notificationID: input.notificationID } : {}),
     background: input.background,
-    run: finished(shell, info).pipe(
+    run: finished(shell, info, input.result).pipe(
       Effect.tap((output) => Deferred.succeed(settled, output)),
       Effect.map((output) => {
         // A wait can claim the job before notify sends the same outcome to the inbox.
         Object.assign(metadata, ShellResult.backgroundMetadata(output))
+        if (input.retainOutput === false) return ""
         return resultMessages(output, false, input.timeout?.()).join("\n\n")
       }),
       // Interrupting the job (its registry closing) stops the command too, unless the server is handing this daemon
@@ -433,7 +454,7 @@ export const reattach = Effect.fnUntraced(function* (input: {
 
 export const Plugin = {
   id: "opencode.tool.shell",
-  effect: Effect.fn("ShellTool.Plugin")(function* (ctx: Context) {
+  effect: Effect.fn("ShellTool.Plugin")(function* (ctx: PluginContext) {
     const sessions = yield* Session.Service
     const agents = yield* Agent.Service
     const jobs = yield* Job.Service
@@ -643,82 +664,86 @@ export const Plugin = {
             // The rg the grep and glob tools use, if already there; the shell never downloads it.
             const rg = target.environment.local ? yield* ripgrep.installed : undefined
             const preparedTarget: { value: FileAccess.Target | undefined } = { value: undefined }
-            const info = yield* shell.create(
-              {
-                command: input.command,
-                cwd,
-                // The environment a command runs in is settled from the requested working directory, before
-                // hooks run. A hook may move the directory; today that cannot change the environment.
-                environment: target.environment,
-                timeout,
-                shell: yield* compatibleShell,
-                // The call in the transcript that started the command, so clients can tell whose it is.
-                metadata: {
-                  sessionID: context.sessionID,
-                  callID: (yield* CodeModeTool.Parent) ?? context.id,
-                  ...(background ? { background: true } : {}),
-                  ...(persistent ? ShellPersistent.marked : {}),
+            const info = yield* shell
+              .create(
+                {
+                  command: input.command,
+                  cwd,
+                  // The environment a command runs in is settled from the requested working directory, before
+                  // hooks run. A hook may move the directory; today that cannot change the environment.
+                  environment: target.environment,
+                  timeout,
+                  shell: yield* compatibleShell,
+                  // The call in the transcript that started the command, so clients can tell whose it is.
+                  metadata: {
+                    sessionID: context.sessionID,
+                    callID: (yield* CodeModeTool.Parent) ?? context.id,
+                    ...(background ? { background: true } : {}),
+                    ...(persistent ? ShellPersistent.marked : {}),
+                  },
+                  waited: timeoutBackgrounds,
+                  // With full_codemode the call waits for the result, possibly in a later server after a restart.
+                  ...(state.full_codemode.enabled ? { retain: true } : {}),
+                  toolCall: {
+                    sessionID: context.sessionID,
+                    assistantMessageID: context.messageID,
+                    callID: context.id,
+                  },
                 },
-                waited: timeoutBackgrounds,
-                // With full_codemode the call waits for the result, possibly in a later server after a restart.
-                ...(state.full_codemode.enabled ? { retain: true } : {}),
-                toolCall: {
-                  sessionID: context.sessionID,
-                  assistantMessageID: context.messageID,
-                  callID: context.id,
-                },
-              },
-              (invocation) =>
-                Effect.gen(function* () {
-                  invocation.env.AGENT = "1"
-                  invocation.env.OPENCODE = "1"
-                  invocation.env.AI_AGENT ||= "opencode"
-                  invocation.env.OPENCODE_SESSION_ID = context.sessionID
-                  // Appended, so an rg already on the user's PATH still wins, as it does for the search tools.
-                  if (rg) {
-                    const key = Object.keys(invocation.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
-                    invocation.env[key] = [invocation.env[key], path.dirname(rg)].filter(Boolean).join(path.delimiter)
-                  }
-                  // Asking for permission can take a while; a stop then ends the call before any command starts.
-                  const prepared = yield* restore(
-                    Effect.raceFirst(prepare(invocation, context, { cwd, target }), stoppedBeforeStart),
+                (invocation) =>
+                  Effect.gen(function* () {
+                    invocation.env.AGENT = "1"
+                    invocation.env.OPENCODE = "1"
+                    invocation.env.AI_AGENT ||= "opencode"
+                    invocation.env.OPENCODE_SESSION_ID = context.sessionID
+                    // Appended, so an rg already on the user's PATH still wins, as it does for the search tools.
+                    if (rg) {
+                      const key = Object.keys(invocation.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH"
+                      invocation.env[key] = [invocation.env[key], path.dirname(rg)].filter(Boolean).join(path.delimiter)
+                    }
+                    // Asking for permission can take a while; a stop then ends the call before any command starts.
+                    const prepared = yield* restore(
+                      Effect.raceFirst(prepare(invocation, context, { cwd, target }), stoppedBeforeStart),
+                    )
+                    const final = persistent ? 0 : prepared.timeout
+                    finalTimeout.value = final
+                    preparedTarget.value = prepared.target
+                    // A persistent shell has no timeout, and a direct foreground timeout moves the command to the
+                    // background instead of stopping it. Set after the hooks so one that changed timeout cannot arm
+                    // a timer.
+                    invocation.timeout = timeoutBackgrounds ? 0 : final
+                  }),
+              )
+              .pipe(
+                Effect.catchTag("AppProcessError", (error) => {
+                  const remote = preparedTarget.value
+                  const cause = PlatformError.isPlatformError(error.cause) ? error.cause.reason.cause : error.cause
+                  if (
+                    remote === undefined ||
+                    !isPairedMachine(remote) ||
+                    cause instanceof Machine.NotSent ||
+                    cause instanceof Machine.Unknown
                   )
-                  const final = persistent ? 0 : prepared.timeout
-                  finalTimeout.value = final
-                  preparedTarget.value = prepared.target
-                  // A persistent shell has no timeout, and a direct foreground timeout moves the command to the
-                  // background instead of stopping it. Set after the hooks so one that changed timeout cannot arm
-                  // a timer.
-                  invocation.timeout = timeoutBackgrounds ? 0 : final
+                    return Effect.fail(error)
+                  return restore(Effect.raceFirst(validateWorkdir(remote), stoppedBeforeStart)).pipe(
+                    Effect.catchTag("Environment.Failed", () => Effect.fail(error)),
+                    Effect.andThen(Effect.fail(error)),
+                  )
                 }),
-            ).pipe(
-              Effect.catchTag("AppProcessError", (error) => {
-                const remote = preparedTarget.value
-                const cause = PlatformError.isPlatformError(error.cause) ? error.cause.reason.cause : error.cause
-                if (
-                  remote === undefined ||
-                  !isPairedMachine(remote) ||
-                  cause instanceof Machine.NotSent ||
-                  cause instanceof Machine.Unknown
-                )
-                  return Effect.fail(error)
-                return restore(Effect.raceFirst(validateWorkdir(remote), stoppedBeforeStart)).pipe(
-                  Effect.catchTag("Environment.Failed", () => Effect.fail(error)),
-                  Effect.andThen(Effect.fail(error)),
-                )
-              }),
-            )
+              )
             // Until start returns its data nothing else can release the shell, so a failure here stops it.
             const started = yield* Effect.gen(function* () {
               yield* context.progress({ shellID: info.id })
-              return context.automation === undefined
-                ? yield* startJob(jobs, shell, {
-                    sessionID: context.sessionID,
-                    info,
-                    background: persistent,
-                    timeout: () => finalTimeout.value,
-                  })
-                : undefined
+              if (context.automation !== undefined) return undefined
+              const result = yield* resultLimits(context.codemode === true, background)
+              return yield* startJob(jobs, shell, {
+                sessionID: context.sessionID,
+                info,
+                background: persistent,
+                timeout: () => finalTimeout.value,
+                result,
+                retainOutput: result === undefined,
+              })
             }).pipe(
               Effect.onError(() =>
                 shell
@@ -754,9 +779,9 @@ export const Plugin = {
       Effect.gen(function* () {
         const entry = running.get(data.shellID)
         const timeout = entry?.timeout ?? { value: data.timeout }
-        const output = yield* (entry === undefined ? reconnect(data, context) : settle(data, entry, context, timeout)).pipe(
-          Effect.ensuring(release(data.shellID)),
-        )
+        const output = yield* (
+          entry === undefined ? reconnect(data, context) : settle(data, entry, context, timeout)
+        ).pipe(Effect.ensuring(release(data.shellID)))
         // A Code Mode or automation command its timeout stopped fails the call; the script may catch it.
         if ((context.codemode === true || data.automation) && "timeout" in output && output.timeout)
           return yield* new ToolFailure({
@@ -787,7 +812,9 @@ export const Plugin = {
         Effect.gen(function* () {
           const { info, stopped, started } = entry
           if (started === undefined) {
-            const output = yield* restore(finished(shell, info))
+            const output = yield* restore(
+              finished(shell, info, yield* resultLimits(context.codemode === true, data.background)),
+            )
             yield* shell.release(info.id).pipe(Effect.ignore)
             return output
           }
@@ -875,7 +902,7 @@ export const Plugin = {
         }
         return backgroundResult(info, yield* Clock.currentTimeMillis)
       }
-      const output = yield* finished(shell, info).pipe(
+      const output = yield* finished(shell, info, yield* resultLimits(context.codemode === true, data.background)).pipe(
         Effect.catchTag("Shell.NotFoundError", () =>
           Effect.fail(new ToolFailure({ message: `Shell command ${id} ended and its output is no longer available.` })),
         ),
