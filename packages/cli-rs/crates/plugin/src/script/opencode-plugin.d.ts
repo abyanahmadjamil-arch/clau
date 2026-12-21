@@ -1505,6 +1505,7 @@ declare module "opencode:plugin" {
       no_project?: boolean
       sidebar_multi_select?: boolean
       env_secrets?: boolean
+      openai_compatible_discovery?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
