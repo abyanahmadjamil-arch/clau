@@ -410,6 +410,13 @@ impl Sessions {
     }
 
     /// Runs `work` until it ends or the session detaches.
+    pub fn scope(&self, attached: &Arc<Attached>) -> Option<CancellationToken> {
+        lock(&self.entries)
+            .get(&attached.id)
+            .filter(|entry| Arc::ptr_eq(&entry.attached, attached))
+            .map(|entry| entry.scope.clone())
+    }
+
     pub fn fork(
         &self,
         attached: &Arc<Attached>,
