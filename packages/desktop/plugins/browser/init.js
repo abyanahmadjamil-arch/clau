@@ -389,12 +389,8 @@ module.exports = plugin.defineWindow((ctx) => {
         stored.Set({ visits: [] });
     }
 
-    const deviceEnabled = App.Channel === "local" || App.Channel === "dev";
     let _device = null;
     function getDevice() {
-        if (!deviceEnabled) {
-            return null;
-        }
         return _device || (_device = require("./device.js")(ctx, I18n, Popover, refresh));
     }
 
@@ -1222,7 +1218,7 @@ module.exports = plugin.defineWindow((ctx) => {
         if (tab == null) {
             return;
         }
-        if (what === "device" && deviceEnabled) {
+        if (what === "device") {
             Popover.Close();
             getDevice().toggle(tab);
         } else if (what === "edit") {
@@ -1355,7 +1351,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 // Always, as official's desktop (`historyClearable`): the app's history can hold
                 // pages this window's list does not, those imported from another browser.
                 canClearHistory: App.Platform !== "web" || visits().length > 0,
-                canToggleToolbar: deviceEnabled,
+                canToggleToolbar: true,
             };
             if (typeof arg === "number") {
                 menuData.paneWidth = arg;
@@ -1459,8 +1455,8 @@ module.exports = plugin.defineWindow((ctx) => {
     let signInOffer = null;
 
     const env = {
-        device: deviceEnabled ? (view, tab, props) => ((_device != null || tab.Viewport() != null) ? getDevice().render(view, tab, props) : null) : null,
-        deviceOpen: deviceEnabled ? (tab) => (_device != null ? _device.isOpen(tab) : tab.Viewport() != null) : null,
+        device: (view, tab, props) => ((_device != null || tab.Viewport() != null) ? getDevice().render(view, tab, props) : null),
+        deviceOpen: (tab) => (_device != null ? _device.isOpen(tab) : tab.Viewport() != null),
         I18n,
         Browser,
         Server,
@@ -1872,18 +1868,16 @@ module.exports = plugin.defineWindow((ctx) => {
         act("find.previous", tab);
         return true;
     });
-    if (deviceEnabled) {
-        scoped("toggleToolbar", "mod+shift+m", false, I18n.T("command.toggleToolbar"), (tab) => {
-            if (pageUrl(tab) === "" || tab.LoadError() != null) {
-                return false;
-            }
-            getDevice().toggle(tab);
-            // The toggle is an item of the Options menu, so the shortcut leaves the keyboard where choosing that item
-            // does: on the menu's button (`panel.tsx` `toggleToolbar`).
-            Layout.Focus("browser-options");
-            return true;
-        });
-    }
+    scoped("toggleToolbar", "mod+shift+m", false, I18n.T("command.toggleToolbar"), (tab) => {
+        if (pageUrl(tab) === "" || tab.LoadError() != null) {
+            return false;
+        }
+        getDevice().toggle(tab);
+        // The toggle is an item of the Options menu, so the shortcut leaves the keyboard where choosing that item
+        // does: on the menu's button (`panel.tsx` `toggleToolbar`).
+        Layout.Focus("browser-options");
+        return true;
+    });
     scoped("address", "mod+l", false, I18n.T("command.address"), (tab) => {
         edit(tab);
         return true;
