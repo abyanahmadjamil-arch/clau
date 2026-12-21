@@ -1,0 +1,22 @@
+[package]
+name = "opencode-client-core"
+version = "0.1.0"
+description = "Public placeholder for the opt-in shared client core overlay"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+# Cargo path overrides must have the same dependency graph as the pinned
+# library. All five crates are already in the desktop lockfile.
+[dependencies]
+base64 = "0.23"
+memchr = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false }

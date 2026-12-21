@@ -57,6 +57,12 @@ pub fn document_path(value: &str) -> String {
 
 /// Whether `value` is a paired-machine path (`<machine>:<absolute path>`, matching
 /// `opencode_kit::machine_path::parse` without introducing a crate dependency).
+#[cfg(opencode_client_core)]
+fn is_machine_path(value: &str) -> bool {
+    opencode_client_core::machine_path::is_machine_path(value)
+}
+
+#[cfg(not(opencode_client_core))]
 fn is_machine_path(value: &str) -> bool {
     let Some((machine, path)) = value.split_once(':') else { return false };
     let b = machine.as_bytes();
