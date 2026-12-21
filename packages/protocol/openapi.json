@@ -32823,6 +32823,16 @@
           },
           "sdp": {
             "type": "string"
+          },
+          "interaction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": ["type", "sdp"],
@@ -32877,6 +32887,16 @@
               {
                 "type": "string",
                 "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "interaction": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
               }
             ]
           }
