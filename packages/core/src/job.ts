@@ -261,6 +261,7 @@ function cloneProgress(progress: JobProgress): JobProgress {
   return {
     ...progress,
     ...(progress.previews ? { previews: [...progress.previews] } : {}),
+    ...(progress.toolCalls ? { toolCalls: [...progress.toolCalls] } : {}),
   }
 }
 
@@ -277,7 +278,14 @@ function progressEqual(a: JobProgress | undefined, b: JobProgress | undefined): 
     return false
   const pa = a.previews ?? []
   const pb = b.previews ?? []
-  return pa.length === pb.length && pa.every((value, index) => value === pb[index])
+  const ca = a.toolCalls ?? []
+  const cb = b.toolCalls ?? []
+  return (
+    pa.length === pb.length &&
+    pa.every((value, index) => value === pb[index]) &&
+    ca.length === cb.length &&
+    ca.every((value, index) => value === cb[index])
+  )
 }
 
 function snapshot(job: Active): Info {
