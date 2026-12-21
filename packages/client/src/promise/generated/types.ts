@@ -49,7 +49,14 @@ export type PluginFeatures = { server?: true; tui?: true; rpc?: true; gui?: true
 
 export type PluginState = { status: "active" } | { status: "failed"; error: string; ref?: string }
 
-export type PluginGuiFile = { path: string; content: string }
+export type PluginGuiBundle = {
+  directory: string
+  manifest: string
+  revision: string
+  options: { [x: string]: JsonValue }
+}
+
+export type RelativePath = string
 
 export type SessionID = string
 
@@ -63,8 +70,6 @@ export type TokenUsageInfo = {
   reasoning: number
   cache: { read: number; write: number }
 }
-
-export type RelativePath = string
 
 export type SessionMetadata = { [x: string]: JsonValue }
 
@@ -571,14 +576,9 @@ export type PermissionRule = { action: string; resource: string; effect: Permiss
 
 export type PluginInfo = { id?: PluginID; source: PluginSource; features: PluginFeatures; state: PluginState }
 
-export type PluginGuiBundle = {
-  directory: string
-  manifest: string
-  revision: string
-  options: { [x: string]: JsonValue }
-  files?: Array<PluginGuiFile>
-  filesError?: string
-}
+export type PluginGuiFile = { path: RelativePath; bytes: number }
+
+export type FileSystemEntry = { path: RelativePath; type: "file" | "directory" }
 
 export type AutomationTarget =
   | { session: SessionID; subagent?: never; model?: never }
@@ -628,8 +628,6 @@ export type SessionMessageCompactionRunning = {
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
-
-export type FileSystemEntry = { path: RelativePath; type: "file" | "directory" }
 
 export type SessionRevert = {
   messageID: SessionMessageID
@@ -3730,6 +3728,10 @@ export type PluginNotFoundError = {
 export const isPluginNotFoundError = (value: unknown): value is PluginNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PluginNotFoundError"
 
+export type FileNotFoundError = { readonly _tag: "FileNotFoundError"; readonly path: string; readonly message: string }
+export const isFileNotFoundError = (value: unknown): value is FileNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "FileNotFoundError"
+
 export type InvalidCursorError = { readonly _tag: "InvalidCursorError"; readonly message: string }
 export const isInvalidCursorError = (value: unknown): value is InvalidCursorError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "InvalidCursorError"
@@ -3939,10 +3941,6 @@ export type PermissionNotFoundError = {
 export const isPermissionNotFoundError = (value: unknown): value is PermissionNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PermissionNotFoundError"
 
-export type FileNotFoundError = { readonly _tag: "FileNotFoundError"; readonly path: string; readonly message: string }
-export const isFileNotFoundError = (value: unknown): value is FileNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "FileNotFoundError"
-
 export type RpcError = {
   readonly _tag: "RpcError"
   readonly type: string
@@ -4065,8 +4063,6 @@ export type PluginListOutput = { location: LocationPublicRef; data: Array<Plugin
 export type PluginGuiInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly id: string
-  readonly include?: "files" | undefined
-  readonly revision?: string | undefined
 }
 
 export type PluginGuiOutput = { location: LocationPublicRef; data: PluginGuiBundle }
@@ -4084,6 +4080,21 @@ export type PluginUpdateInput = {
 }
 
 export type PluginUpdateOutput = void
+
+export type ExperimentalPluginGuiFileListInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly id: string
+}
+
+export type ExperimentalPluginGuiFileListOutput = { location: LocationPublicRef; data: Array<PluginGuiFile> }
+
+export type ExperimentalPluginGuiFileReadInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly id: string
+  readonly path: string
+}
+
+export type ExperimentalPluginGuiFileReadOutput = globalThis.Uint8Array
 
 export type SessionListInput = {
   readonly limit?: number | undefined

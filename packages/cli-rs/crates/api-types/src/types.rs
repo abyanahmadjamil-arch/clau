@@ -548,14 +548,6 @@ pub struct PluginListOutput {
 pub struct PluginGuiInput {
     pub location: Option<LocationQueryInput>,
     pub id: PluginID,
-    pub include: Option<String>,
-    pub revision: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct PluginGuiFile {
-    pub path: String,
-    pub content: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -564,10 +556,6 @@ pub struct PluginGuiBundle {
     pub manifest: String,
     pub revision: String,
     pub options: IndexMap<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub files: Option<Vec<PluginGuiFile>>,
-    #[serde(rename = "filesError", default, skip_serializing_if = "Option::is_none")]
-    pub files_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -596,6 +584,35 @@ pub struct PluginUpdateInput {
     pub targets: Vec<String>,
 }
 
+/// Input of `Client::experimental_plugin_gui_file_list`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPluginGuiFileListInput {
+    pub location: Option<LocationQueryInput>,
+    pub id: PluginID,
+}
+
+string_type!(RelativePath, "`RelativePath`");
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PluginGuiFile {
+    pub path: RelativePath,
+    pub bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalPluginGuiFileListOutput {
+    pub location: LocationPublicRef,
+    pub data: Vec<PluginGuiFile>,
+}
+
+/// Input of `Client::experimental_plugin_gui_file_read`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPluginGuiFileReadInput {
+    pub location: Option<LocationQueryInput>,
+    pub id: PluginID,
+    pub path: RelativePath,
+}
+
 literal_enum! {
 SessionListInputOrder {
     Asc => "asc",
@@ -604,8 +621,6 @@ SessionListInputOrder {
 }
 
 string_type!(SessionID, "`Session.ID`");
-
-string_type!(RelativePath, "`RelativePath`");
 
 string_type!(SessionsCursor, "`SessionsCursor`");
 
@@ -15270,6 +15285,18 @@ impl crate::TaggedError for PluginNotFoundError {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct FileNotFoundError {
+    #[serde(rename = "_tag")]
+    pub tag: String,
+    pub path: String,
+    pub message: String,
+}
+
+impl crate::TaggedError for FileNotFoundError {
+    const TAG: &'static str = "FileNotFoundError";
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct InvalidCursorError {
     #[serde(rename = "_tag")]
     pub tag: String,
@@ -15623,18 +15650,6 @@ pub struct PermissionNotFoundError {
 
 impl crate::TaggedError for PermissionNotFoundError {
     const TAG: &'static str = "PermissionNotFoundError";
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct FileNotFoundError {
-    #[serde(rename = "_tag")]
-    pub tag: String,
-    pub path: String,
-    pub message: String,
-}
-
-impl crate::TaggedError for FileNotFoundError {
-    const TAG: &'static str = "FileNotFoundError";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

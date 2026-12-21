@@ -1,9 +1,9 @@
 import { Location } from "@opencode/schema/location"
 import { Plugin } from "@opencode/schema/plugin"
-import { optional } from "@opencode/schema/schema"
+import { RelativePath } from "@opencode/schema/schema"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
-import { InvalidRequestError, PluginNotFoundError, ServiceUnavailableError } from "../errors.js"
+import { FileNotFoundError, InvalidRequestError, PluginNotFoundError, ServiceUnavailableError } from "../errors.js"
 import { LocationQuery, locationQueryOpenApi } from "./location.js"
 
 export const PluginGroup = HttpApiGroup.make("server.plugin")
@@ -26,8 +26,6 @@ export const PluginGroup = HttpApiGroup.make("server.plugin")
       query: Schema.Struct({
         ...LocationQuery.fields,
         id: Plugin.ID,
-        include: Schema.Literal("files").pipe(optional),
-        revision: Schema.String.pipe(optional),
       }),
       success: Location.response(Plugin.GuiBundle),
       error: PluginNotFoundError,
@@ -38,7 +36,48 @@ export const PluginGroup = HttpApiGroup.make("server.plugin")
           identifier: "plugin.gui",
           summary: "Read plugin GUI manifest",
           description:
-            "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Pass `include=files` to also return the folder's UTF-8 source and asset files for web and remote clients. Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
+            "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.get("plugin.gui.file.list", "/api/experimental/plugin/gui/file/list", {
+      query: Schema.Struct({
+        ...LocationQuery.fields,
+        id: Plugin.ID,
+      }),
+      success: Location.response(Schema.Array(Plugin.GuiFile)),
+      error: [InvalidRequestError, PluginNotFoundError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.plugin.gui.file.list",
+          summary: "List plugin GUI files",
+          description:
+            "List kept files inside an active plugin's Psychoscript `./gui-experimental` folder with their byte sizes. Experimental: may change without compatibility guarantees.",
+          transform: (operation) => ({ ...operation, tags: ["experimental"] }),
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.get("plugin.gui.file.read", "/api/experimental/plugin/gui/file/read", {
+      query: Schema.Struct({
+        ...LocationQuery.fields,
+        id: Plugin.ID,
+        path: RelativePath,
+      }),
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: [PluginNotFoundError, FileNotFoundError],
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.plugin.gui.file.read",
+          summary: "Read plugin GUI file",
+          description:
+            "Stream one file from an active plugin's Psychoscript `./gui-experimental` folder with ETag, Last-Modified, and single-range HTTP Range support (206 Partial Content, 304 Not Modified, and 416 Range Not Satisfiable). Experimental: may change without compatibility guarantees.",
+          transform: (operation) => ({ ...operation, tags: ["experimental"] }),
         }),
       ),
   )

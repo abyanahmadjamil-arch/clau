@@ -24,6 +24,10 @@ import type {
   PluginCheckOutput,
   PluginUpdateInput,
   PluginUpdateOutput,
+  ExperimentalPluginGuiFileListInput,
+  ExperimentalPluginGuiFileListOutput,
+  ExperimentalPluginGuiFileReadInput,
+  ExperimentalPluginGuiFileReadOutput,
   SessionListInput,
   SessionListOutput,
   SessionCreateInput,
@@ -486,9 +490,9 @@ const EndpointPluginList = (raw: RawClient["server.plugin"]) => (input?: PluginL
 
 const EndpointPluginGui = (raw: RawClient["server.plugin"]) => (input: PluginGuiInput) =>
   preserveEffect<PluginGuiOutput>()(
-    raw["plugin.gui"]({
-      query: { location: input["location"], id: input["id"], include: input["include"], revision: input["revision"] },
-    }).pipe(Effect.mapError(mapClientError)),
+    raw["plugin.gui"]({ query: { location: input["location"], id: input["id"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
   )
 
 const EndpointPluginCheck = (raw: RawClient["server.plugin"]) => (input?: PluginCheckInput) =>
@@ -510,6 +514,26 @@ const adaptGroupPlugin = (raw: RawClient["server.plugin"]) => ({
   gui: EndpointPluginGui(raw),
   check: EndpointPluginCheck(raw),
   update: EndpointPluginUpdate(raw),
+})
+
+const EndpointExperimentalPluginGuiFileList =
+  (raw: RawClient["server.plugin"]) => (input: ExperimentalPluginGuiFileListInput) =>
+    preserveEffect<ExperimentalPluginGuiFileListOutput>()(
+      raw["plugin.gui.file.list"]({ query: { location: input["location"], id: input["id"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalPluginGuiFileRead =
+  (raw: RawClient["server.plugin"]) => (input: ExperimentalPluginGuiFileReadInput) =>
+    preserveEffect<ExperimentalPluginGuiFileReadOutput>()(
+      raw["plugin.gui.file.read"]({
+        query: { location: input["location"], id: input["id"], path: input["path"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const adaptGroupExperimentalPlugin = (raw: RawClient["server.plugin"]) => ({
+  gui: { file: { list: EndpointExperimentalPluginGuiFileList(raw), read: EndpointExperimentalPluginGuiFileRead(raw) } },
 })
 
 const EndpointSessionList = (raw: RawClient["server.session"]) => (input?: SessionListInput) =>
@@ -2557,9 +2581,9 @@ const adaptClient = (raw: RawClient) => {
     location: adaptGroupLocation(raw["server.location"]),
     agent: adaptGroupAgent(raw["server.agent"]),
     plugin: adaptGroupPlugin(raw["server.plugin"]),
-    session: adaptGroupSession(raw["server.session"]),
     experimental: {
       ...adaptGroupExperimental(raw["server.experimental"]),
+      plugin: adaptGroupExperimentalPlugin(raw["server.plugin"]),
       session: adaptGroupExperimentalSession(raw["server.session"]),
       generate: adaptGroupExperimentalGenerate(raw["server.generate"]),
       voice: adaptGroupExperimentalVoice(raw["server.voice"]),
@@ -2571,6 +2595,7 @@ const adaptClient = (raw: RawClient) => {
       flag: adaptGroupExperimentalFlag(raw["server.flag"]),
       config: adaptGroupExperimentalConfig(raw["server.config"]),
     },
+    session: adaptGroupSession(raw["server.session"]),
     message: adaptGroupMessage(raw["server.message"]),
     model: adaptGroupModel(raw["server.model"]),
     provider: adaptGroupProvider(raw["server.provider"]),

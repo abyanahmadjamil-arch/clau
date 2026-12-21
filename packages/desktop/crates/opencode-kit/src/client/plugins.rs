@@ -23,7 +23,7 @@ use crate::integration::{location_query, with_location_query};
 use crate::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientBool, StrictLenientString, lenient_arms, strict_drain_seq,
 };
-use crate::model::{PluginGuiDescriptor, PluginInfo, SkillInfo, parse_plugin_gui, parse_plugins};
+use crate::model::{PluginGuiDescriptor, PluginInfo, SkillInfo, parse_plugin_gui, parse_plugin_gui_files, parse_plugins};
 use crate::wire_error::{WireError, WireKind};
 
 /// Outcome of calling an extension endpoint that older servers may not implement.
@@ -52,6 +52,10 @@ impl<T> PluginEndpoint<T> {
 /// A `404` tagged `PluginNotFoundError` or `LocationNotFoundError` comes from a server that DOES
 /// support the plugin API, so it stays a typed error rather than disabling controls. Captive
 /// portals, `401` sign-outs, and transport errors also remain typed errors.
+fn is_plugin_not_found(err: &WireError) -> bool {
+    matches!(&err.kind, WireKind::Status { status: 404, tag: Some(tag), .. } if tag == "PluginNotFoundError")
+}
+
 pub fn is_plugin_endpoint_unsupported(err: &WireError) -> bool {
     match &err.kind {
         WireKind::Status { status: 404, tag, .. } => {
@@ -183,20 +187,9 @@ impl Server {
         &self,
         dir: Option<&str>,
         id: &str,
-        include_files: bool,
-        known_revision: Option<&str>,
     ) -> Result<PluginEndpoint<Option<PluginGuiDescriptor>>, WireError> {
-        let mut base = format!("/api/plugin/gui?id={}", encode_component(id));
-        if include_files {
-            base.push_str("&include=files");
-            if let Some(rev) = known_revision.filter(|r| !r.is_empty()) {
-                base.push_str("&revision=");
-                base.push_str(&encode_component(rev));
-            }
-        }
-        let path = with_location_query(&base, dir);
-        let timeout = if include_files { Duration::from_secs(180) } else { Duration::from_secs(15) };
-        match self.ready(|| async { self.get_json(&path, None, timeout).await.map(|(v, _)| v) }).await {
+        let path = with_location_query(&format!("/api/plugin/gui?id={}", encode_component(id)), dir);
+        match self.get_ready(&path).await {
             Ok(v) => match parse_plugin_gui(&v) {
                 Some(desc) => Ok(PluginEndpoint::Supported(Some(desc))),
                 None => Err(WireError::new(
@@ -205,18 +198,91 @@ impl Server {
                     WireKind::Shape("invalid Plugin.GuiBundle payload".to_owned()),
                 )),
             },
-            Err(e)
-                if matches!(
-                    &e.kind,
-                    WireKind::Status { status: 404, tag: Some(tag), .. }
-                        if tag == "PluginNotFoundError"
-                ) =>
-            {
-                Ok(PluginEndpoint::Supported(None))
-            }
+            Err(e) if is_plugin_not_found(&e) => Ok(PluginEndpoint::Supported(None)),
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
         }
+    }
+
+    /// `GET /api/experimental/plugin/gui/file/list?id=<id>`: lists kept files and byte sizes.
+    pub async fn plugin_gui_files(
+        &self,
+        dir: Option<&str>,
+        id: &str,
+    ) -> Result<PluginEndpoint<Option<Vec<(String, u64)>>>, WireError> {
+        let path = with_location_query(&format!("/api/experimental/plugin/gui/file/list?id={}", encode_component(id)), dir);
+        match self.get_ready(&path).await {
+            Ok(v) => match parse_plugin_gui_files(&v) {
+                Some(files) => Ok(PluginEndpoint::Supported(Some(files))),
+                None => Err(WireError::new(
+                    "GET",
+                    &path,
+                    WireKind::Shape("invalid Plugin.GuiFile list payload".to_owned()),
+                )),
+            },
+            Err(e) if is_plugin_not_found(&e) => Ok(PluginEndpoint::Supported(None)),
+            Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `GET /api/experimental/plugin/gui/file/read?id=<id>&path=<rel>`: streams raw file bytes.
+    pub async fn plugin_gui_file(
+        &self,
+        dir: Option<&str>,
+        id: &str,
+        rel_path: &str,
+        limit: u64,
+    ) -> Result<Vec<u8>, WireError> {
+        let base = format!(
+            "/api/experimental/plugin/gui/file/read?id={}&path={}",
+            encode_component(id),
+            encode_component(rel_path),
+        );
+        self.get_bytes_with_limit(&with_location_query(&base, dir), limit).await
+    }
+
+    /// Lists and downloads a remote plugin's UTF-8 GUI files under native `read_files_checked` caps.
+    /// Returns `Ok(Supported(Err(msg)))` when the folder exceeds file-count or byte limits, without
+    /// downloading oversized files, and `Ok(Unsupported)` on servers lacking the experimental routes.
+    pub async fn fetch_plugin_gui_files(
+        &self,
+        dir: Option<&str>,
+        id: &str,
+    ) -> Result<PluginEndpoint<Option<Result<Vec<(String, String)>, String>>>, WireError> {
+        const MAX_FILES: usize = 512;
+        const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+        const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+        let listed = match self.plugin_gui_files(dir, id).await? {
+            PluginEndpoint::Unsupported => return Ok(PluginEndpoint::Unsupported),
+            PluginEndpoint::Supported(None) => return Ok(PluginEndpoint::Supported(None)),
+            PluginEndpoint::Supported(Some(list)) => list,
+        };
+        if listed.len() > MAX_FILES {
+            return Ok(PluginEndpoint::Supported(Some(Err(format!("plugin folder exceeds {MAX_FILES} file limit")))));
+        }
+        let mut declared_total = 0u64;
+        for (_, bytes) in &listed {
+            if *bytes > MAX_FILE_BYTES {
+                return Ok(PluginEndpoint::Supported(Some(Err("plugin file exceeds 2 MiB limit".to_owned()))));
+            }
+            declared_total = declared_total.saturating_add(*bytes);
+            if declared_total > MAX_TOTAL_BYTES {
+                return Ok(PluginEndpoint::Supported(Some(Err("plugin folder exceeds 16 MiB total size limit".to_owned()))));
+            }
+        }
+        let mut files = Vec::with_capacity(listed.len());
+        let mut total = 0u64;
+        for (rel, _) in listed {
+            let raw = self.plugin_gui_file(dir, id, &rel, MAX_FILE_BYTES).await?;
+            let Ok(text) = String::from_utf8(raw) else { continue };
+            total = total.saturating_add(text.len() as u64);
+            if total > MAX_TOTAL_BYTES {
+                return Ok(PluginEndpoint::Supported(Some(Err("plugin folder exceeds 16 MiB total size limit".to_owned()))));
+            }
+            files.push((rel, text));
+        }
+        Ok(PluginEndpoint::Supported(Some(Ok(files))))
     }
 
     /// `POST /api/plugin/check` (`plugin.check`): checks one or all package plugins for updates.

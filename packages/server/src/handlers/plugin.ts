@@ -1,10 +1,47 @@
 import { Plugin } from "@opencode/core/plugin"
+import { listGuiFiles, resolveGuiFile } from "@opencode/core/plugin/gui"
 import { PluginUpdate } from "@opencode/core/plugin/update"
-import { InvalidRequestError, PluginNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
-import { Cause, Effect, Exit } from "effect"
+import { FileNotFoundError, InvalidRequestError, PluginNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
+import { FSUtil } from "@opencode/util/fs-util"
+import { createReadStream } from "node:fs"
+import { Readable } from "node:stream"
+import { Cause, Effect, Exit, Option, PlatformError, Stream } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
+import { ContentHeaders } from "../content-headers"
 import { response } from "../location"
+import { serveFile } from "./fs"
+
+const requireGui = (id: Plugin.ID) =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const bundle = yield* plugins.gui(id)
+    if (!bundle)
+      return yield* new PluginNotFoundError({
+        pluginID: id,
+        message: `No active plugin with a ./gui-experimental manifest: ${id}`,
+      })
+    return bundle
+  })
+
+const streamLocalFile = (
+  target: string,
+  options?: { readonly offset?: number; readonly bytesToRead?: number },
+) => {
+  const start = options?.offset ?? 0
+  const end = options?.bytesToRead !== undefined ? start + options.bytesToRead - 1 : undefined
+  return Stream.fromReadableStream({
+    evaluate: () => Readable.toWeb(createReadStream(target, { start, end })) as unknown as ReadableStream<Uint8Array>,
+    onError: (cause) =>
+      PlatformError.systemError({
+        _tag: "Unknown",
+        module: "FileSystem",
+        method: "stream",
+        pathOrDescriptor: target,
+        cause,
+      }),
+  })
+}
 
 export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handlers) =>
   handlers
@@ -13,19 +50,34 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
         return yield* response(Plugin.Service.use((plugin) => plugin.list()))
       }),
     )
-    .handle("plugin.gui", (ctx) =>
+    .handle("plugin.gui", (ctx) => response(requireGui(ctx.query.id)))
+    .handle("plugin.gui.file.list", (ctx) =>
+      response(
+        Effect.gen(function* () {
+          const bundle = yield* requireGui(ctx.query.id)
+          const listed = yield* Effect.promise(() => listGuiFiles(bundle.directory))
+          if ("error" in listed) return yield* new InvalidRequestError({ message: listed.error })
+          return listed.files
+        }),
+      ),
+    )
+    .handleRaw("plugin.gui.file.read", (ctx) =>
       Effect.gen(function* () {
-        const plugins = yield* Plugin.Service
-        const bundle = yield* plugins.gui(ctx.query.id, {
-          includeFiles: ctx.query.include === "files",
-          revision: ctx.query.revision,
-        })
-        if (!bundle)
-          return yield* new PluginNotFoundError({
-            pluginID: ctx.query.id,
-            message: `No active plugin with a ./gui-experimental manifest: ${ctx.query.id}`,
-          })
-        return yield* response(Effect.succeed(bundle))
+        const bundle = yield* requireGui(ctx.query.id)
+        const entry = yield* Effect.promise(() => resolveGuiFile(bundle.directory, ctx.query.path))
+        if (!entry)
+          return yield* new FileNotFoundError({ path: ctx.query.path, message: `File not found: ${ctx.query.path}` })
+        const mime = FSUtil.mimeType(entry.path)
+        return serveFile(
+          ctx.request,
+          {
+            mime,
+            size: entry.size,
+            mtime: entry.mtimeMs > 0 ? Option.some(new Date(entry.mtimeMs)) : Option.none(),
+            stream: (options) => streamLocalFile(entry.path, options),
+          },
+          ContentHeaders.download({ path: ctx.query.path, mime }),
+        )
       }),
     )
     .handle("plugin.check", (ctx) =>

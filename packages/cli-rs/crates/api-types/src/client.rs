@@ -71,12 +71,6 @@ pub fn plugin_gui(input: &PluginGuiInput) -> Call<PluginGuiOutput> {
         call.query("location", value);
     }
     call.query("id", &input.id);
-    if let Some(value) = &input.include {
-        call.query("include", value);
-    }
-    if let Some(value) = &input.revision {
-        call.query("revision", value);
-    }
     call
 }
 
@@ -101,6 +95,31 @@ pub fn plugin_update(input: &PluginUpdateInput) -> Call<()> {
         call.query("location", value);
     }
     call.field("targets", &input.targets);
+    call
+}
+
+/// `GET /api/experimental/plugin/gui/file/list` (`gui.file.list`)
+pub fn experimental_plugin_gui_file_list(
+    input: &ExperimentalPluginGuiFileListInput,
+) -> Call<ExperimentalPluginGuiFileListOutput> {
+    let mut call =
+        Call::new("GET", "/api/experimental/plugin/gui/file/list".to_owned(), Reply::Json, 200, &[400, 401, 404]);
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.query("id", &input.id);
+    call
+}
+
+/// `GET /api/experimental/plugin/gui/file/read` (`gui.file.read`)
+pub fn experimental_plugin_gui_file_read(input: &ExperimentalPluginGuiFileReadInput) -> Call<bytes::Bytes> {
+    let mut call =
+        Call::new("GET", "/api/experimental/plugin/gui/file/read".to_owned(), Reply::Binary, 200, &[400, 401, 404]);
+    if let Some(value) = &input.location {
+        call.query("location", value);
+    }
+    call.query("id", &input.id);
+    call.query("path", &input.path);
     call
 }
 
@@ -2622,13 +2641,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         })()),
         "plugin.list" => Some((|| Ok(plugin_list(&PluginListInput { location: field(input, "location")? }).cast()))()),
         "plugin.gui" => Some((|| {
-            Ok(plugin_gui(&PluginGuiInput {
-                location: field(input, "location")?,
-                id: field(input, "id")?,
-                include: field(input, "include")?,
-                revision: field(input, "revision")?,
-            })
-            .cast())
+            Ok(plugin_gui(&PluginGuiInput { location: field(input, "location")?, id: field(input, "id")? }).cast())
         })()),
         "plugin.check" => Some((|| {
             Ok(plugin_check(&PluginCheckInput { location: field(input, "location")?, target: field(input, "target")? })
@@ -2638,6 +2651,21 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             Ok(plugin_update(&PluginUpdateInput {
                 location: field(input, "location")?,
                 targets: field(input, "targets")?,
+            })
+            .cast())
+        })()),
+        "experimental.plugin.gui.file.list" => Some((|| {
+            Ok(experimental_plugin_gui_file_list(&ExperimentalPluginGuiFileListInput {
+                location: field(input, "location")?,
+                id: field(input, "id")?,
+            })
+            .cast())
+        })()),
+        "experimental.plugin.gui.file.read" => Some((|| {
+            Ok(experimental_plugin_gui_file_read(&ExperimentalPluginGuiFileReadInput {
+                location: field(input, "location")?,
+                id: field(input, "id")?,
+                path: field(input, "path")?,
             })
             .cast())
         })()),

@@ -428,24 +428,28 @@ async fn fetch_on_worker(req: FetchRequest) -> FetchOutcome {
         }
         let is_home = scope_dir == home_dir;
         let provenance = if is_local { base_prov } else { format!("{base_prov} · {server_label}") };
-        let known_rev = include_files.then(|| cached.get(&server_id).map(|(r, ..)| r.as_str())).flatten();
-        match server.plugin_gui(scope_dir.as_deref(), &server_id, include_files, known_rev).await {
-            Ok(PluginEndpoint::Unsupported) => {
-                if is_home {
-                    return FetchOutcome::Unsupported { tag };
-                }
-                continue;
-            }
-            Ok(PluginEndpoint::Supported(None)) => {
-                // 404 PluginNotFoundError: removed mid-flight or unsupported (e.g. legacy .cjs).
-                continue;
-            }
+        let fetched = match server.plugin_gui(scope_dir.as_deref(), &server_id).await {
+            Ok(PluginEndpoint::Unsupported) => { if is_home { return FetchOutcome::Unsupported { tag }; } continue; }
+            Ok(PluginEndpoint::Supported(None)) => continue,
             Ok(PluginEndpoint::Supported(Some(desc))) => {
                 let prev_hit = cached.get(&server_id).filter(|(r, ..)| *r == desc.revision);
-                let (canon, found) = load_descriptor(&server_id, &provenance, &server_key, &server.base, include_files, &desc.directory, desc.files, desc.files_error, prev_hit, &desc.options);
-                if !seen_dirs.insert(canon) {
-                    continue;
-                }
+                if include_files && prev_hit.is_none() {
+                    match server.fetch_plugin_gui_files(scope_dir.as_deref(), &server_id).await {
+                        Ok(PluginEndpoint::Supported(Some(res))) => Ok((desc, res)),
+                        Ok(PluginEndpoint::Supported(None)) => continue,
+                        Ok(PluginEndpoint::Unsupported) => Ok((desc, Ok(Vec::new()))),
+                        Err(err) => Err(err),
+                    }
+                } else { Ok((desc, Ok(Vec::new()))) }
+            }
+            Err(err) => Err(err),
+        };
+        match fetched {
+            Ok((desc, res)) => {
+                let (files, files_error) = match res { Ok(f) => (f, None), Err(e) => (Vec::new(), Some(e)) };
+                let prev_hit = cached.get(&server_id).filter(|(r, ..)| *r == desc.revision);
+                let (canon, found) = load_descriptor(&server_id, &provenance, &server_key, &server.base, include_files, &desc.directory, files, files_error, prev_hit, &desc.options);
+                if !seen_dirs.insert(canon) { continue; }
                 let content = match &found.error {
                     Some(err) => SidecarGuiContent::Unreadable { error: err.clone() },
                     None => SidecarGuiContent::Ready {

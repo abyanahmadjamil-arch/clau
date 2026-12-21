@@ -2,7 +2,7 @@ export * as Plugin from "./plugin.js"
 
 import { Schema } from "effect"
 import { ephemeral, inventory } from "./event.js"
-import { optional } from "./schema.js"
+import { NonNegativeInt, optional, RelativePath } from "./schema.js"
 
 export const ID = Schema.String.pipe(Schema.brand("Plugin.ID"), Schema.annotate({ identifier: "Plugin.ID" }))
 export type ID = typeof ID.Type
@@ -30,13 +30,13 @@ export const Features = Schema.Struct({
 }).annotate({ identifier: "Plugin.Features" })
 export type Features = typeof Features.Type
 
-/** One UTF-8 source or asset file inside a Psychoscript `./gui-experimental` plugin folder. */
+/** One file inside a Psychoscript `./gui-experimental` plugin folder. */
 export interface GuiFile extends Schema.Schema.Type<typeof GuiFile> {}
 export const GuiFile = Schema.Struct({
   /** Forward-slash path relative to the plugin directory (for example `plugin.toml` or `init.js`). */
-  path: Schema.String,
-  /** UTF-8 file contents. */
-  content: Schema.String,
+  path: RelativePath,
+  /** File size in bytes. */
+  bytes: NonNegativeInt,
 }).annotate({ identifier: "Plugin.GuiFile" })
 
 /** A plugin's Psychoscript `./gui-experimental` manifest descriptor. */
@@ -50,10 +50,6 @@ export const GuiBundle = Schema.Struct({
   revision: Schema.String,
   /** The plugin's options from its `opencode.json` entry, as its server entry receives them. */
   options: Schema.Record(Schema.String, Schema.Json),
-  /** Optional inline plugin folder files, populated only when requested with `include=files`. */
-  files: Schema.Array(GuiFile).pipe(optional),
-  /** Error message when `include=files` could not include the folder (for example exceeding file or byte caps). */
-  filesError: Schema.String.pipe(optional),
 }).annotate({ identifier: "Plugin.GuiBundle" })
 
 export const State = Schema.Union([
