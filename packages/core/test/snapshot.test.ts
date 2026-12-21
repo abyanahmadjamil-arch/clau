@@ -11,6 +11,7 @@ import { Location } from "@opencode/core/location"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Hash } from "@opencode/util/hash"
+import { initGit as init } from "./fixture/git"
 import { withTempDir } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 
@@ -493,6 +494,63 @@ describe.concurrent("Snapshot", () => {
       ),
     { timeout: 15_000 },
   )
+
+  for (const { mode, legacy } of [
+    { mode: "true", legacy: false },
+    { mode: "input", legacy: false },
+    { mode: "true", legacy: true },
+  ]) {
+    testEffect(Layer.empty).live(
+      `restores CRLF bytes with core.autocrlf=${mode} in a ${legacy ? "legacy" : "new"} store`,
+      () =>
+        withTempDir((tmp) =>
+          Effect.gen(function* () {
+            const project = path.join(tmp.path, "project")
+            const file = path.join(project, "notes.txt")
+            const original = "line one\r\nline two\r\n"
+            yield* Effect.promise(async () => {
+              await init(project)
+              await fs.appendFile(path.join(project, ".git", "config"), `[core]\n\tautocrlf = ${mode}\n`)
+              await fs.writeFile(file, original)
+              // An old mtime ensures Git trusts the stat cache instead of rehashing the file.
+              const old = new Date(1_600_000_000_000)
+              await fs.utimes(file, old, old)
+              await $`git add .`.cwd(project).quiet()
+              await $`git commit -m initial`.cwd(project).quiet()
+            })
+
+            if (legacy) {
+              // Simulate a store created by an older release with the source's LF blobs.
+              yield* Snapshot.Service.pipe(
+                Effect.flatMap((snapshot) => snapshot.capture()),
+                Effect.provide(snapshotLayer(tmp.path, project)),
+              )
+              const store = yield* snapshotDirectory(tmp.path)
+              yield* Effect.promise(async () => {
+                await fs.copyFile(path.join(project, ".git", "index"), path.join(store, "index"))
+                await fs.rm(path.join(store, "opencode-raw-index"), { force: true })
+              })
+            }
+
+            yield* Effect.gen(function* () {
+              const snapshot = yield* Snapshot.Service
+              const before = yield* snapshot.capture()
+              if (!before) throw new Error("capture failed")
+              yield* Effect.promise(() => fs.writeFile(file, "line one\r\nchanged\r\n"))
+              const after = yield* snapshot.capture()
+              if (!after) throw new Error("capture failed")
+              expect(yield* snapshot.files({ from: before, to: after })).toEqual([RelativePath.make("notes.txt")])
+              yield* snapshot.restore({ files: new Map([[RelativePath.make("notes.txt"), before]]) })
+              // The read helper normalizes line endings.
+              expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe(original)
+            }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+            expect(yield* Effect.promise(() => $`git status --porcelain`.cwd(project).text())).toBe("")
+            const store = yield* snapshotDirectory(tmp.path)
+            expect(yield* exists(path.join(store, "opencode-raw-index"))).toBe(true)
+          }),
+        ),
+    )
+  }
 
   testEffect(Layer.empty).live("returns no-op results without touching disk when Environment.local is false", () =>
     withTempDir((tmp) =>
