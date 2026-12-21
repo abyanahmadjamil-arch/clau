@@ -9,8 +9,9 @@ import { TextAttributes } from "@opentui/core"
 import type { McpServer } from "@opencode/client"
 import { useToast } from "../ui/toast"
 import { DialogErrorDetails } from "./dialog-error-details"
-import { DialogIntegration } from "./dialog-integration"
+import { credentialConnections, DialogIntegration } from "./dialog-integration"
 import { useLocation } from "../context/location"
+import { Keymap } from "../context/keymap"
 
 function statusError(status: McpServer["status"]) {
   if (status.status === "failed" || status.status === "needs_auth") return status.error
@@ -53,6 +54,8 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
     props.details && initial?.status.status === "failed" ? initial : undefined,
   )
   const [loading, setLoading] = createSignal<ReadonlySet<string>>(new Set())
+  const [confirmingSignOut, setConfirmingSignOut] = createSignal<string>()
+  const shortcuts = Keymap.useShortcuts()
 
   const statusColor = (status: McpServer["status"]) => {
     if (status.status === "connected") return theme.text.feedback.success.base
@@ -71,11 +74,14 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
     const loadingMcp = loading()
     return servers().map((server) => {
       const pending = loadingMcp.has(server.name) || server.status.status === "pending"
+      const confirming = confirmingSignOut() === server.name
       return {
         value: server.name,
-        title: server.name,
-        footer: <Status status={server.status} loading={pending} />,
+        title: confirming ? `Press ${shortcuts.get("dialog.mcp.signOut")} again to sign out of ${server.name}` : server.name,
+        footer: confirming ? undefined : <Status status={server.status} loading={pending} />,
         footerColor: pending ? theme.text.muted : statusColor(server.status),
+        bg: confirming ? theme.background.action.destructive.focused : undefined,
+        fg: confirming ? theme.text.action.destructive.focused : undefined,
       }
     })
   })
@@ -97,21 +103,85 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
     return server ? statusError(server.status) : undefined
   })
 
+  const focusedIntegration = createMemo(() => {
+    const id = focusedServer()?.integrationID
+    if (!id) return undefined
+    return (data.location.integration.list(current()) ?? []).find((integration) => integration.id === id)
+  })
+
+  const oauth = (server: McpServer) =>
+    (data.location.integration.list(current()) ?? [])
+      .find((integration) => integration.id === server.integrationID)
+      ?.methods.some((method) => method.type === "oauth") ?? false
+
+  // A failed server offers this from its error view, where enter leads.
+  const canReauthenticate = createMemo(() => {
+    const server = focusedServer()
+    if (!server || server.status.status === "needs_auth" || server.status.status === "failed") return false
+    return oauth(server)
+  })
+
+  const storedCredentials = createMemo(() => {
+    const integration = focusedIntegration()
+    return integration ? credentialConnections(integration) : []
+  })
+
+  const authenticate = (server: McpServer, reauthenticate = false) => {
+    const integration = (data.location.integration.list(current()) ?? []).find((item) => item.id === server.integrationID)
+    if (!integration) return
+    const target = current()
+    const previous = reauthenticate ? credentialConnections(integration) : []
+    dialog.replace(() => (
+      <DialogIntegration
+        integrationID={integration.id}
+        autoConnect
+        reauthenticate={reauthenticate}
+        onConnected={() => {
+          void Promise.all(previous.map((connection) => client.api.credential.remove({ credentialID: connection.id })))
+            .then(() => Promise.all([data.location.integration.sync(target), data.location.mcp.server.sync(target)]))
+            .catch(toast.error)
+            .finally(() => dialog.replace(() => <DialogMcp initialServer={server.name} />))
+        }}
+      />
+    ))
+  }
+
   const select = (name: string | undefined) => {
     const server = servers().find((entry) => entry.name === name)
     if (!server) return
     if (server.status.status === "needs_auth" && server.integrationID) {
-      dialog.replace(() => (
-        <DialogIntegration
-          integrationID={server.integrationID}
-          autoConnect
-          onConnected={() => dialog.replace(() => <DialogMcp initialServer={server.name} />)}
-        />
-      ))
+      authenticate(server)
       return
     }
     if (!statusError(server.status)) return
     setDetail(server)
+  }
+
+  const signOut = (name: string) => {
+    if (loading().has(name)) return
+    if (confirmingSignOut() !== name) {
+      setConfirmingSignOut(name)
+      return
+    }
+    const server = servers().find((entry) => entry.name === name)
+    const integration = (data.location.integration.list(current()) ?? []).find((item) => item.id === server?.integrationID)
+    if (!server || !integration) return
+    const target = current()
+    setLoading((prev) => new Set(prev).add(name))
+    setConfirmingSignOut(undefined)
+    void Promise.all(credentialConnections(integration).map((connection) => client.api.credential.remove({ credentialID: connection.id })))
+      .then(async () => {
+        toast.show({ variant: "success", message: `Signed out of ${server.name}` })
+        await Promise.all([data.location.integration.sync(target), data.location.mcp.server.sync(target)])
+      })
+      .catch(toast.error)
+      .finally(() =>
+        setLoading((prev) => {
+          const next = new Set(prev)
+          next.delete(name)
+          return next
+        }),
+      )
   }
 
   // Auth-gated servers enter the integration flow; other inactive states retry the connection.
@@ -149,7 +219,10 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
             options={options()}
             preserveSelection
             focusTarget={props.initialServer}
-            onMove={(option) => setFocused(option.value as string)}
+            onMove={(option) => {
+              setFocused(option.value as string)
+              setConfirmingSignOut(undefined)
+            }}
             onSelect={(option) => select(option.value as string)}
             actions={[
               {
@@ -158,6 +231,28 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
                 onTrigger: (option) => {
                   setFocused(option.value as string)
                   toggle(option.value as string)
+                },
+              },
+              {
+                title: "sign in",
+                command: "dialog.mcp.reauthenticate",
+                hidden: !canReauthenticate(),
+                disabled: (option) => !!option && loading().has(option.value),
+                onTrigger: (option) => {
+                  const server = servers().find((entry) => entry.name === option.value)
+                  if (!server) return
+                  setFocused(server.name)
+                  authenticate(server, true)
+                },
+              },
+              {
+                title: "sign out",
+                command: "dialog.mcp.signOut",
+                hidden: storedCredentials().length === 0,
+                disabled: (option) => !!option && loading().has(option.value),
+                onTrigger: (option) => {
+                  setFocused(option.value as string)
+                  signOut(option.value as string)
                 },
               },
             ]}
@@ -172,6 +267,7 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
             context={`Status: ${server().status.status}\nConfiguration: mcp.servers.${server().name}${
               server().integrationID ? `\nIntegration: ${server().integrationID}` : ""
             }`}
+            action={oauth(server()) ? { title: "sign in", key: "s", run: () => authenticate(server(), true) } : undefined}
             onBack={() => {
               setDetail(undefined)
               dialog.setSize("medium")
