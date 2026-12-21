@@ -24,6 +24,7 @@ pub const FLAGS: &[&str] = &[
     "litellm_gateways",
     "portkey",
     "bifrost",
+    "gitlab_models_yml",
     "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",
