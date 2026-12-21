@@ -34,7 +34,7 @@ use opencode_feature_inbox::queue::{
     execute_restore, execute_rewrite, run,
 };
 use opencode_feature_inbox::send_failed::SendFailedHost;
-use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, Slot};
+use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::client::{PathAttachment, Prompt, Write};
 use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, PromptComment, Transcript};
 use opencode_kit::servers::ServerKey;
@@ -539,15 +539,6 @@ impl Feature<App> for InboxFeature {
             .register_slot(&QUEUE_DRAG)
             .register_slot(&QUEUE_RUNS)
             .register_slot(&QUEUE_HOLD);
-        builder.register_escape_layer(
-            EscapeLayer::new(
-                "escape.run",
-                crate::overlays::escape_band::SESSION_ACTION,
-                crate::stop::escape_stops,
-                |s, ev, tx| { crate::stop::key(s, ev, tx); },
-            )
-            .after("escape.opening"),
-        );
         builder.add_setup("inbox.waker", |s, w| {
             rune::split::set_stale_build_waker(w.clone());
             split::set_waker(s, w);
