@@ -2359,6 +2359,7 @@ declare module "opencode:plugin" {
     methods: IntegrationMethod[]
     connections: ConnectionInfo[]
     experimental?: {
+      modelsDisabled?: IntegrationModelsDisabled
       status?: ConnectionStatus
     }
   }
@@ -2372,6 +2373,12 @@ declare module "opencode:plugin" {
   export type IntegrationMethod = IntegrationOAuthMethod | IntegrationCommandMethod | IntegrationKeyMethod | IntegrationExternalMethod | IntegrationEnvMethod
 
   export type IntegrationMethodID = string
+
+  export type IntegrationModelsDisabled = {
+    source: "config" | "organization" | "remote"
+    path?: string
+    key?: string
+  }
 
   export type IntegrationOAuthMethod = {
     id: IntegrationMethodID
